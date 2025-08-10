@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>ניהול סדנת אופניים</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    /* מקטין רוחב בשורות ארוכות למראה נעים */
+    body { -webkit-font-smoothing: antialiased; font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; }
+  </style>
+</head>
+<body class="bg-gray-100 min-h-screen p-6">
+  <div class="max-w-6xl mx-auto">
+    <header class="mb-6">
+      <h1 class="text-2xl font-bold mb-1">ניהול סדנת אופניים</h1>
+      <p class="text-sm text-gray-600">הזן לקוחות, סוג אופניים, תקלה — שמור מקומית, חפש, ערוך וייצא CSV/JSON</p>
+    </header>
+
+    <main>
+      <form id="jobForm" class="bg-white p-4 rounded-2xl shadow-md grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+        <div class="col-span-1 md:col-span-2 grid grid-cols-2 gap-3">
+          <input name="firstName" placeholder="שם" class="p-2 border rounded" />
+          <input name="lastName" placeholder="שם משפחה" class="p-2 border rounded" />
+          <input name="from" placeholder="מאיפה (אזור/רחוב)" class="p-2 border rounded col-span-2" />
+          <input name="phone" placeholder="טלפון" class="p-2 border rounded" />
+          <input name="brand" placeholder="חברה" class="p-2 border rounded" />
+          <input name="model" placeholder="דגם" class="p-2 border rounded" />
+          <textarea name="problem" placeholder="מה התקלה" class="p-2 border rounded col-span-2 h-24"></textarea>
+          <textarea name="notes" placeholder="הערות (אופציונלי)" class="p-2 border rounded col-span-2 h-20"></textarea>
+        </div>
+
+        <div class="col-span-1 flex flex-col gap-3">
+          <label class="flex flex-col">
+            <span class="text-sm mb-1">סטטוס</span>
+            <select name="status" class="p-2 border rounded">
+              <option>פתוח</option>
+              <option>בבדיקה</option>
+              <option>ממתין לחלק</option>
+              <option>סגור</option>
+            </select>
+          </label>
+
+          <div class="flex gap-2">
+            <button type="submit" class="px-4 py-2 bg-blue-600 text-white rounded">הוסף עבודה</button>
+            <button id="resetBtn" type="button" class="px-4 py-2 border rounded">נקה</button>
+          </div>
+
+          <div class="mt-2 p-2 border rounded bg-gray-50">
+            <div class="text-sm mb-2">ייבוא/ייצוא</div>
+            <div class="flex gap-2">
+              <button id="exportCsvBtn" type="button" class="px-3 py-2 border rounded">ייצא CSV</button>
+              <label class="px-3 py-2 border rounded cursor-pointer">
+                ייבא JSON
+                <input id="importJsonInput" type="file" accept="application/json" class="hidden" />
+              </label>
+              <button id="clearAllBtn" type="button" class="px-3 py-2 border rounded text-red-600">אפס נתונים</button>
+            </div>
+          </div>
+
+          <div class="mt-2 text-xs text-gray-500">
+            הנתונים נשמרים בדפדפן (localStorage). ניתן לייצא כ־CSV או לייבא JSON.
+          </div>
+        </div>
+      </form>
+
+      <section class="mb-4 flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <input id="searchInput" placeholder="חפש לפי שם, חברה, דגם, תקלה..." class="p-2 border rounded w-80" />
+          <div class="text-sm text-gray-600">תוצאות: <span id="countSpan">0</span></div>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <button id="exportFilteredCsv" class="px-3 py-2 border rounded">ייצא תוצאות כ־CSV</button>
+          <button id="addSampleBtn" class="px-3 py-2 bg-green-50 border rounded">הוסף דוגמה מהירה</button>
+        </div>
+      </section>
+
+      <div id="jobsContainer" class="bg-white rounded-2xl shadow divide-y"></div>
+
+      <footer class="mt-6 text-center text-sm text-gray-500">אפליקציה מקומית פשוטה — נשמרת בדפדפן בלבד.</footer>
+    </main>
+  </div>
+
+<script>
+/* אפליקציה JavaScript פשוטה, ללא תלות ב־React — פועלת ישירות כשפותחים את הקובץ */
+(() => {
+  const STORAGE_KEY = 'bike_workshop_jobs_v1';
+
+  function uid() {
+    return Date.now().toString(36) + Math.random().toString(36).slice(2,8);
+  }
+
+  function loadJobs() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch(e) {
+      console.error('loadJobs error', e);
+      return [];
+    }
+  }
+
+  function saveJobs(jobs) {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(jobs));
+  }
+
+  function formatDate(iso) {
+    try { return new Date(iso).toLocaleString(); } catch(e){ return iso; }
+  }
+
+  function csvEscape(val) {
+    if (val === undefined || val === null) return '';
+    const s = String(val);
+    if (s.includes('"') || s.includes(',') || s.includes('\n')) {
+      return '"' + s.replace(/"/g, '""') + '"';
+    }
+    return s;
+  }
+
+  /* DOM references */
+  const jobForm = document.getElementById('jobForm');
+  const jobsContainer = document.getElementById('jobsContainer');
+  const searchInput = document.getElementById('searchInput');
+  const countSpan = document.getElementById('countSpan');
+  const exportCsvBtn = document.getElementById('exportCsvBtn');
+  const importJsonInput = document.getElementById('importJsonInput');
+  const clearAllBtn = document.getElementById('clearAllBtn');
+  const resetBtn = document.getElementById('resetBtn');
+  const exportFilteredCsv = document.getElementById('exportFilteredCsv');
+  const addSampleBtn = document.getElementById('addSampleBtn');
+
+  let jobs = loadJobs();
+  let editingId = null;
+
+  function renderJobs() {
+    const q = searchInput.value.trim().toLowerCase();
+    const filtered = jobs.filter(j => {
+      if (!q) return true;
+      return (j.firstName||'').toLowerCase().includes(q)
+        || (j.lastName||'').toLowerCase().includes(q)
+        || (j.from||'').toLowerCase().includes(q)
+        || (j.brand||'').toLowerCase().includes(q)
+        || (j.model||'').toLowerCase().includes(q)
+        || (j.problem||'').toLowerCase().includes(q)
+        || (j.phone||'').toLowerCase().includes(q);
+    });
+
+    countSpan.textContent = filtered.length;
+
+    if (filtered.length === 0) {
+      jobsContainer.innerHTML = '<div class="p-6 text-center text-gray-500">אין עבודות להצגה</div>';
+      return;
+    }
+
+    jobsContainer.innerHTML = filtered.map(job => {
+      return `
+        <div class="p-4 grid grid-cols-1 md:grid-cols-6 gap-3 items-center">
+          <div class="md:col-span-3">
+            <div class="font-semibold">${escapeHtml(job.firstName || '')} ${escapeHtml(job.lastName || '')} <span class="text-xs text-gray-500">${escapeHtml(job.phone||'')}</span></div>
+            <div class="text-sm text-gray-600">${escapeHtml(job.brand||'')} ${escapeHtml(job.model||'')} — ${escapeHtml(job.from||'')}</div>
+            <div class="text-sm mt-2">${escapeHtml(job.problem||'')}</div>
+          </div>
+
+          <div class="md:col-span-1 text-sm">${formatDate(job.createdAt)}</div>
+
+          <div class="md:col-span-1 flex gap-2">
+            <button data-action="toggle" data-id="${job.id}" class="px-2 py-1 border rounded text-sm">${escapeHtml(job.status||'')}</button>
+            <button data-action="edit" data-id="${job.id}" class="px-2 py-1 border rounded text-sm">ערוך</button>
+            <button data-action="delete" data-id="${job.id}" class="px-2 py-1 border rounded text-sm text-red-600">מחק</button>
+          </div>
+
+          <div class="md:col-span-1 text-xs text-gray-500">${escapeHtml(job.notes||'')}</div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function escapeHtml(unsafe){
+    if (unsafe === undefined || unsafe === null) return '';
+    return String(unsafe)
+      .replaceAll('&','&amp;')
+      .replaceAll('<','&lt;')
+      .replaceAll('>','&gt;')
+      .replaceAll('"','&quot;')
+      .replaceAll("'",'&#039;');
+  }
+
+  /* form handling */
+  jobForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(jobForm);
+    const entry = {
+      firstName: fd.get('firstName')?.trim() || '',
+      lastName: fd.get('lastName')?.trim() || '',
+      from: fd.get('from')?.trim() || '',
+      phone: fd.get('phone')?.trim() || '',
+      brand: fd.get('brand')?.trim() || '',
+      model: fd.get('model')?.trim() || '',
+      problem: fd.get('problem')?.trim() || '',
+      notes: fd.get('notes')?.trim() || '',
+      status: fd.get('status') || 'פתוח'
+    };
+
+    if (!entry.firstName && !entry.lastName) {
+      alert('אנא הזן שם או שם משפחה');
+      return;
+    }
+
+    if (editingId) {
+      jobs = jobs.map(j => j.id === editingId ? { ...j, ...entry } : j);
+      editingId = null;
+      jobForm.querySelector('button[type="submit"]').textContent = 'הוסף עבודה';
+    } else {
+      jobs.unshift({ id: uid(), ...entry, createdAt: new Date().toISOString() });
+    }
+
+    saveJobs(jobs);
+    jobForm.reset();
+    renderJobs();
+  });
+
+  resetBtn.addEventListener('click', () => {
+    jobForm.reset();
+    editingId = null;
+    jobForm.querySelector('button[type="submit"]').textContent = 'הוסף עבודה';
+  });
+
+  /* list actions (event delegation) */
+  jobsContainer.addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    const action = btn.dataset.action;
+    const id = btn.dataset.id;
+    if (!action || !id) return;
+
+    if (action === 'delete') {
+      if (!confirm('למחוק את ההזמנה הזו?')) return;
+      jobs = jobs.filter(j => j.id !== id);
+      saveJobs(jobs);
+      renderJobs();
+    }
+
+    if (action === 'edit') {
+      const job = jobs.find(j => j.id === id);
+      if (!job) return;
+      // Fill form
+      jobForm.firstName.value = job.firstName || '';
+      jobForm.lastName.value = job.lastName || '';
+      jobForm.from.value = job.from || '';
+      jobForm.phone.value = job.phone || '';
+      jobForm.brand.value = job.brand || '';
+      jobForm.model.value = job.model || '';
+      jobForm.problem.value = job.problem || '';
+      jobForm.notes.value = job.notes || '';
+      jobForm.status.value = job.status || 'פתוח';
+      editingId = id;
+      jobForm.querySelector('button[type="submit"]').textContent = 'שמור שינויים';
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    if (action === 'toggle') {
+      jobs = jobs.map(j => j.id === id ? { ...j, status: (j.status === 'פתוח' ? 'סגור' : 'פתוח') } : j);
+      saveJobs(jobs);
+      renderJobs();
+    }
+  });
+
+  /* search */
+  searchInput.addEventListener('input', () => renderJobs());
+
+  /* export CSV all */
+  function exportCsv(rows, filename) {
+    if (!rows || rows.length === 0) { alert('אין נתונים לייצוא'); return; }
+    const headers = ["id","firstName","lastName","from","phone","brand","model","problem","status","createdAt","notes"];
+    const csv = [headers.join(',')].concat(
+      rows.map(r => headers.map(h => csvEscape(r[h])).join(','))
+    ).join('\\n');
+
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = (filename || 'bike_workshop_export') + '.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  exportCsvBtn.addEventListener('click', () => exportCsv(jobs, 'bike_workshop_all'));
+  exportFilteredCsv.addEventListener('click', () => {
+    const q = searchInput.value.trim().toLowerCase();
+    const filtered = jobs.filter(j => {
+      if (!q) return true;
+      return (j.firstName||'').toLowerCase().includes(q)
+        || (j.lastName||'').toLowerCase().includes(q)
+        || (j.from||'').toLowerCase().includes(q)
+        || (j.brand||'').toLowerCase().includes(q)
+        || (j.model||'').toLowerCase().includes(q)
+        || (j.problem||'').toLowerCase().includes(q)
+        || (j.phone||'').toLowerCase().includes(q);
+    });
+    exportCsv(filtered, 'bike_workshop_filtered');
+  });
+
+  /* import JSON */
+  importJsonInput.addEventListener('change', (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const parsed = JSON.parse(ev.target.result);
+        if (!Array.isArray(parsed)) throw new Error('קובץ JSON חייב להכיל מערך של אובייקטים');
+        const normalized = parsed.map(p => ({ id: uid(), ...p, createdAt: p.createdAt || new Date().toISOString() }));
+        jobs = [...normalized, ...jobs];
+        saveJobs(jobs);
+        renderJobs();
+        importJsonInput.value = '';
+        alert('ייבוא הושלם');
+      } catch(err) {
+        alert('שגיאה בייבוא: ' + err.message);
+      }
+    };
+    reader.readAsText(f);
+  });
+
+  /* clear all */
+  clearAllBtn.addEventListener('click', () => {
+    if (!confirm('לאפס את כל הנתונים? פעולה אינה ניתנת לביטול')) return;
+    jobs = [];
+    saveJobs(jobs);
+    renderJobs();
+  });
+
+  /* sample */
+  addSampleBtn.addEventListener('click', () => {
+    const example = {
+      id: uid(),
+      firstName: 'דוד',
+      lastName: 'כהן',
+      from: 'ת\"א',
+      phone: '050-1234567',
+      brand: 'Trek',
+      model: 'Emonda',
+      problem: 'שרשרת שקופצת',
+      notes: 'לקוח מבקש לבדוק גם בלמים',
+      status: 'פתוח',
+      createdAt: new Date().toISOString()
+    };
+    jobs.unshift(example);
+    saveJobs(jobs);
+    renderJobs();
+  });
+
+  /* initial render */
+  renderJobs();
+
+})();
+</script>
+
+</body>
+</html>
